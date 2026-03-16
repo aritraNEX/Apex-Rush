@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Apex Rush: Ultimate Racing</title>
+    
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Arial', sans-serif;
+        }
+
+        #game-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        .screen {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(4px);
+        }
+
+        h1 {
+            font-size: 48px;
+            text-transform: uppercase;
+            letter-spacing: 4px;
+            margin-bottom: 40px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+
+        button {
+            background-color: #e63946;
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            margin: 10px;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            text-transform: uppercase;
+            border-radius: 4px;
+            transition: background-color 0.2s;
+        }
+
+        button:hover {
+            background-color: #d62828;
+        }
+
+        #hud {
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+            pointer-events: none;
+            background: none;
+            backdrop-filter: none;
+        }
+
+        #speedometer {
+            position: absolute;
+            bottom: 30px;
+            right: 30px;
+            font-size: 36px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+
+        #top-bar {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            right: 20px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/gh/kripken/ammo.js@HEAD/builds/ammo.wasm.js"></script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="main-menu" class="screen">
+            <h1>APEX RUSH</h1>
+            <button id="btn-career" onclick="startGame()">Start Engine (Test Mode)</button>
+        </div>
+        
+        <div id="hud" class="screen" style="display: none;">
+            <div id="top-bar">
+                <div id="position">POS: 1 / 12</div>
+                <div id="lap-time">LAP: 00:00.000</div>
+            </div>
+            <div id="speedometer">0 MPH</div>
+        </div>
+    </div>
+
+    <div id="game-container"></div>
+
+    <script>
+        let scene, camera, renderer, clock;
+        let physicsWorld;
+        let placeholderCar; 
+
+        const CONFIG = {
+            targetFPS: 60,
+            physicsTickRate: 120,
+        };
+
+        // UI Transition
+        function startGame() {
+            document.getElementById('main-menu').style.display = 'none';
+            document.getElementById('hud').style.display = 'flex';
+        }
+
+        // Initialize the Game Environment
+        async function init() {
+            // 1. Initialize Ammo.js
+            const ammoConfig = {
+                locateFile: () => 'https://cdn.jsdelivr.net/gh/kripken/ammo.js@HEAD/builds/ammo.wasm.wasm'
+            };
+            await Ammo(ammoConfig);
+            setupPhysicsWorld();
+
+            // 2. Initialize Three.js Scene
+            const container = document.getElementById('game-container');
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB); // Sky blue
+            scene.fog = new THREE.Fog(0x87CEEB, 50, 300);
+
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
+            camera.position.set(0, 4, -8); 
+            camera.lookAt(0, 1, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            container.appendChild(renderer.domElement);
+
+            // 3. Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            dirLight.position.set(50, 100, 50);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            scene.add(dirLight);
+
+            // 4. Create World Objects
+            createGround();
+            createPlaceholderCar();
+
+            // 5. Start Rendering
+            clock = new THREE.Clock();
+            animate();
+        }
+
+        function setupPhysicsWorld() {
+            const collisionConfiguration = new Ammo.btDefaultCollisionConfiguration();
+            const dispatcher = new Ammo.btCollisionDispatcher(collisionConfiguration);
+            const overlappingPairCache = new Ammo.btDbvtBroadphase();
+            const solver = new Ammo.btSequentialImpulseConstraintSolver();
+            
+            physicsWorld = new Ammo.btDiscreteDynamicsWorld(dispatcher, overlappingPairCache, solver, collisionConfiguration);
+            physicsWorld.setGravity(new Ammo.btVector3(0, -9.81, 0)); 
+        }
+
+        function createGround() {
+            // Visual Asphalt Track Ground
+            const geometry = new THREE.PlaneGeometry(500, 500);
+            const material = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 });
+            const ground = new THREE.Mesh(geometry, material);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+        }
+
+        function createPlaceholderCar() {
+            // A simple block representing the player's starter car
+            const geometry = new THREE.BoxGeometry(2, 1, 4);
+            const material = new THREE.MeshStandardMaterial({ color: 0xe63946 });
+            placeholderCar = new THREE.Mesh(geometry, material);
+            placeholderCar.position.set(0, 0.5, 0);
+            placeholderCar.castShadow = true;
+            scene.add(placeholderCar);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const deltaTime = clock.getDelta();
+
+            // Step physics simulation
+            if (physicsWorld) {
+                physicsWorld.stepSimulation(deltaTime, 10, 1 / CONFIG.physicsTickRate);
+            }
+
+            // Slowly rotate the placeholder car to prove the render loop is active
+            if (placeholderCar && document.getElementById('main-menu').style.display === 'none') {
+                placeholderCar.rotation.y += 0.5 * deltaTime;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Handle Screen Resizing dynamically
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // Boot the engine when the window loads
+        window.onload = init;
+    </script>
+</body>
+  </html>
+
